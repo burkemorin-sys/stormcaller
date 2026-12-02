@@ -1,6 +1,7 @@
-/* Stormcaller service worker: precache everything for offline play. Bump VERSION on each release. */
-const VERSION = 'stormcaller-v1';
+/* Stormcaller service worker: precache everything for offline play (AAC/m4a audio is precached; the Ogg/Opus fallback set is cached on first fetch). Bump VERSION on each release. */
+const VERSION = 'stormcaller-v2';
 const ASSETS = ['./', 'index.html', 'manifest.webmanifest', 'js/main.js', 'js/shaders.js', 'js/bolt.js', 'js/audio.js',
+  'audio/manifest.json', ...['t01','t02','t03','t04','t05','t06','t07','t08','t09','t10','t11','rain','surf'].map((n) => `audio/${n}.m4a`),
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-maskable-512.png', 'icons/apple-touch-icon.png'];
 self.addEventListener('install', (e) => { e.waitUntil(caches.open(VERSION).then((c) => c.addAll(ASSETS)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', (e) => {

@@ -21,6 +21,9 @@ float h1(float x){return fract(sin(x*127.1+311.7)*43758.5453);}
 const mat2 M=mat2(1.6,1.2,-1.2,1.6);
 float fbm(vec2 p){float s=0.,a=.5;for(int i=0;i<5;i++){s+=a*n2(p);p=M*p;a*=.5;}return s/.969;}
 float fbm3(vec2 p){float s=0.,a=.5;for(int i=0;i<3;i++){s+=a*n2(p);p=M*p;a*=.5;}return s/.875;}
+const float CT=.65;   // cloud time scale: overall pace of the rolling
+float bfbm(vec2 p,float lod){float s=0.,a=.5,k=1.;for(int i=0;i<5;i++){s+=a*(i>=2?1.-lod:1.)*abs(n2(p+vec2(.004,-.011)*uT*CT*k)*2.-1.);p=M*p;a*=.58;k*=1.7;}return s/.98;}   // billow: round lobes, sharp creases; finer octaves rise faster (boiling)
+float cfield(vec2 p,float lod){return .78*bfbm(p,lod)+.34*fbm3(p*.4+vec2(7.,2.));}                                          // lobes + large-scale masses
 float rid(vec2 p){float v=1.-abs(fbm3(p)*2.-1.);return v*v;}
 
 vec3 glowAt(vec2 q,float spread){vec3 a=vec3(0);for(int i=0;i<8;i++){if(i>=uNL)break;vec2 d=q-uL[i].xy;float r=uL[i].w*spread;a+=uLc[i].rgb*uL[i].z*exp(-dot(d,d)/(r*r));}return a;}
@@ -36,7 +39,7 @@ float toeH(float x){return -.016-max(0.,x+.64)*.11+.014*n2(vec2(x*9.,5.1));}
 
 vec3 skyBase(vec2 q){
   float sy=max(q.y-uHz,0.);
-  vec3 c=mix(vec3(.05,.085,.115),vec3(.002,.004,.011),pow(S(0.,.45,sy),.55));
+  vec3 c=mix(vec3(.035,.06,.085),vec3(.0015,.003,.009),pow(S(0.,.4,sy),.55));
   float gap=max(S(.45,.75,n2(vec2(q.x*1.2+3.,1.7))),exp(-pow((q.x-uHead.x+1.15*uHead.y)/(.3*uHead.y+.1),2.)));
   c+=vec3(1.,.42,.16)*exp(-sy*36.)*(.05+.95*gap)*.95;     // last ember of dusk in a gap on the horizon
   c+=vec3(.20,.42,.52)*exp(-sy*11.)*(.25+.75*gap)*.2;      // cold teal glow above it
@@ -137,24 +140,44 @@ void main(){
   vec3 col=vec3(0.); float refl=0.;
   if(aR<.999&&lhA<.999&&aFg<.999){
     if(uv.y>=hz){
-      // ================= SKY
-      float sy=uv.y-hz;
+      // ================= SKY: heavy cumulonimbus / shelf-cloud masses, billowing lobes, rolling across the sky
+      float sy=uv.y-hz; float tc=t*CT;
       col=skyBase(q);
-      float z=.22/(sy+.035);
-      vec2 cp=vec2(q.x*z,z*.7)*1.6*mix(1.35,1.,S(.5,1.4,uA))+vec2(t*.025,t*.045);
-      vec2 w=vec2(fbm3(cp*.55+vec2(0.,t*.025)),fbm3(cp*.55+vec2(5.2,1.3)-t*.02));
-      vec2 cq=cp+1.7*w;
-      float d0=fbm(cq), dx=fbm(cq+vec2(.07,0.)), dz=fbm(cq+vec2(0.,.07));
-      vec2 g=vec2(dx-d0,dz-d0)/.07;
-      float shelf=S(.35,.65,n2(cp*.12+vec2(t*.004,0.)));
-      float bil=fbm3(cq*3.3+vec2(t*.06,0.)); d0=d0*.85+shelf*.22-.04+(bil-.5)*.16;
-      d0+=(fbm(q*vec2(3.5,5.)+w*.6+vec2(t*.012,0.))-.5)*.32*S(.12,.5,sy);
-      float dens=S(.34,.72,d0);
+      float z=.26/(sy*.85+.075);
+      float asp=mix(1.35,1.,S(.5,1.4,uA));
+      float wide=S(.5,1.4,uA);
+      vec2 base=vec2(q.x*z,z*mix(.55,1.3,wide))*1.15*asp*mix(1.,.62,wide);
+      // far, high deck: slow parallax layer that shows through the gaps
+      float fdk=fbm3(base*.62+vec2(tc*.022,tc*.012)+13.);
+      col=mix(col,vec3(.012,.016,.028)+vec3(.05,.07,.10)*S(.55,.8,fdk)*.35,S(.38,.62,fdk)*(1.-exp(-sy*9.))*.85);
+      // main mass: steady drift, advance toward the viewer, internal churn (warp field evolving in opposing directions + slow boil)
+      vec2 cp=base+vec2(tc*.085,tc*.03);
+      vec2 w=vec2(fbm3(cp*.32+vec2(0.,tc*.025)),fbm3(cp*.32+vec2(5.2,1.3)-vec2(tc*.02,0.)));
+      vec2 cq=cp+.9*w+.09/(1.+z*1.2)*vec2(sin(tc*.31+cp.y*1.7+w.x*3.),cos(tc*.27+cp.x*1.5+w.y*3.));
+      float lod=(1.-S(.0,.3,sy))*.75;           // far toward the horizon the fine lobes fade, so distant cloud reads as big smooth masses
+      float d0=cfield(cq,lod), dx=cfield(cq+vec2(.06,0.),lod), dz=cfield(cq+vec2(0.,.06),lod);
+      vec2 g=vec2(dx-d0,dz-d0)/.06;
+      float shelf=S(.35,.65,n2(cp*.12+vec2(tc*.01,0.)));
+      float bil=fbm3(cq*3.3+vec2(tc*.1,-tc*.03));
+      d0+=shelf*.12-.03+(bil-.5)*.12;
+      float dens=S(.40,.74,d0);
       float haze=exp(-sy*13.);
       float gap=max(S(.45,.75,n2(vec2(q.x*1.2+3.,1.7))),exp(-pow((q.x-uHead.x+1.15*uHead.y)/(.3*uHead.y+.1),2.)));
-      vec3 cc=mix(vec3(.048,.056,.085),vec3(.0035,.004,.0085),pow(dens,.8));
-      float rimH=clamp(g.y*.45,0.,1.)*(1.-dens*.5);                                  // edges facing the bright horizon
-      cc+=vec3(1.,.55,.28)*rimH*exp(-sy*6.)*(.1+.9*gap)*.45+vec3(.25,.42,.55)*rimH*exp(-sy*2.5)*.10;
+      // moon (behind the deck, upper left) is the key light; directions below are in cloud space (y flipped)
+      vec2 mq=vec2(-.32*min(uA,1.6),.88)-q; float md=length(mq*vec2(1.,1.3));
+      vec2 mdir=mq/max(md,1e-3); vec2 Lc=vec2(mdir.x,-mdir.y);
+      float dSh=cfield(cq+Lc*.2,lod);                                   // density between this point and the light = self-shadow
+      float shadow=S(.38,.78,dSh)*(.35+.65*dens);
+      float toL=-dot(g,Lc);                                         // >0: surface faces the light
+      float facing=clamp(toL*.8,0.,1.), away=clamp(-toL*.8,0.,1.);
+      float edge=1.-S(.0,.2,d0-.36);                                // thin rims at the cloud boundary
+      float moonK=.2+.55*exp(-md*1.4);
+      vec3 cc=mix(vec3(.013,.016,.026),vec3(.0010,.0012,.0028),pow(dens,.6));
+      cc+=vec3(.15,.19,.29)*.5*facing*(1.-.94*shadow)*(.2+.8*dens)*moonK;                 // moonlit tops of lobes
+      cc+=vec3(.50,.58,.76)*pow(facing,2.4)*edge*(1.-.7*shadow)*moonK*.7;                  // bright silver rims
+      cc*=1.-.55*away*dens;                                                                  // deep shadowed undersides
+      float rimH=clamp(away*1.1,0.,1.)*(1.-dens*.35);
+      cc+=vec3(1.,.52,.26)*rimH*exp(-sy*8.)*(.1+.9*gap)*.38+vec3(.22,.38,.5)*rimH*exp(-sy*2.5)*.08;   // dusk glow on undersides near the horizon
       // lightning inside the clouds: body glow + relief toward the source
       vec3 li=vec3(0);
       for(int i=0;i<8;i++){ if(i>=uNL)break;
@@ -166,13 +189,10 @@ void main(){
       }
       li*=.25+1.9*bil*bil*bil;
       cc+=li*(1.-haze*.5)*vec3(.92,.95,1.05)+uFlash*vec3(.06,.08,.18)*(.06+.94*dens*dens*dens);
-      vec2 mq=vec2(-.32*min(uA,1.6),.88)-q; float md=length(mq*vec2(1.,1.3));
-      vec2 mdir=mq/max(md,1e-3);
-      float mrim=clamp(dot(g,vec2(mdir.x,-mdir.y))*.5,0.,1.);
-      cc+=vec3(.55,.62,.78)*(mrim*(1.-dens*.6)*exp(-md*1.5)*.3+exp(-md*3.5)*(1.-dens)*.16);
-      col+=vec3(.5,.58,.72)*(exp(-md*md*90.)*.9+exp(-md*3.)*.07);
-      float cover=S(.26,.50,d0);
+      col+=vec3(.5,.58,.72)*(exp(-md*md*90.)*.8+exp(-md*3.)*.04);
+      float cover=S(.25,.44,d0);
       col=mix(col+li*.15,cc,cover*(1.-haze*.55));
+      col*=mix(.74,1.,exp(-md*1.8));                                   // heavier overall: dim the deck away from the moon
       // distant rain curtains hanging over the sea
       float shaft=fbm3(vec2(q.x*7.+sy*3.-t*.06,sy*.8-t*.25));
       float sh=S(.45,.8,shaft)*(1.-S(.04,.22,sy))*S(.35,.65,n2(vec2(q.x*1.6-t*.015,9.)));

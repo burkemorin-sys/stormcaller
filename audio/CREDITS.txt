@@ -1,0 +1,2 @@
+Additional sounds: Joseph SARDIN - BigSoundBank.com (CC0 / public domain).
+See AUDIO_CREDITS.md in the repository for per-file sources and processing.

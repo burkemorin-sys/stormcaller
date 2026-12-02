@@ -227,6 +227,7 @@ muteBtn.addEventListener('click', (e) => {
 });
 try { if (localStorage.getItem('storm-muted') === '1') { audio.muted = true; muteBtn.classList.add('off'); } } catch (_) {}
 
+addEventListener('load', () => setTimeout(() => audio.preload(), 400));   // fetch (and let the service worker cache) the thunder recordings
 document.addEventListener('visibilitychange', () => { if (document.hidden) audio.suspend(); else { audio.resume(); lastNow = performance.now(); } });
 
 // ------------------------------------------------------------------ per-frame
@@ -433,6 +434,7 @@ window.storm = {
   hold: (id, x, y, secs) => { pointers.set(id, { x, y, t0: simT - secs, charge: 0, lastSpark: 0 }); },
   release: (id) => release({ pointerId: id }),
   get audioState() { return audio.ctx ? audio.ctx.state : 'none'; },
+  get audio() { return audio; },
   stats, Q, L, get flash() { return flash; }, get floatRT() { return floatRT; }, get bolts() { return bolts.length; },
   quality: (s) => { Q.sceneScale = s; buildTargets(); },
 };
