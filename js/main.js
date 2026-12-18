@@ -225,7 +225,7 @@ function diffuseStrike(x, y) {
   // broad ionised sheet blooms lighting the cloud from within
   for (let i = 0; i < 5; i++) sheets.push({ born: simT + i * 0.06, q: (rng() - 0.5) * L.A * 1.2, v: L.hz + 0.05 + rng() * 0.45, r: 0.55 + rng() * 0.4,
     pulses: [0, 0.09 + rng() * 0.08, 0.24 + rng() * 0.1], I: 1.4 });
-  diffuse = { born: simT, x, y, strokes: [0, 0.08, 0.2, 0.37, 0.58], flick: rng() * 10 };
+  diffuse = { born: simT, bornWall: clock(), x, y, strokes: [0, 0.08, 0.2, 0.37, 0.58], flick: rng() * 10 };
   shake = 2.4;
   // glass fracture centred on the fingertip
   glass.add(rng, x, y, clock());
@@ -338,7 +338,7 @@ function update(dt) {
   for (let i = ripples.length - 1; i >= 0; i--) if (simT - ripples[i].born > 3) ripples.splice(i, 1);
   for (let i = ambients.length - 1; i >= 0; i--) if (simT - ambients[i].born > 1.2) ambients.splice(i, 1);
   for (let i = sheets.length - 1; i >= 0; i--) if (simT - sheets[i].born > 1.4) sheets.splice(i, 1);
-  if (diffuse && simT - diffuse.born > 2.4) diffuse = null;
+  if (diffuse && clock() - diffuse.bornWall > 2.4) diffuse = null;
   shake *= Math.exp(-dt * 6);
   audio.tick();
 
@@ -511,9 +511,34 @@ function render() {
   const dI = diffuseLevel(simT);
   gl.uniform1f(c.uDiffuse, Math.min(0.82, dI * 0.84));
   if (diffuse) gl.uniform2f(c.uDiffC, diffuse.x / cssW, 1 - diffuse.y / cssH); else gl.uniform2f(c.uDiffC, 0.5, 0.5);
+  syncGlassGPU(c, Math.max(flash, dI));
   drawTri();
   // cracked glass sits on top of everything, fixed to the screen (it does not shake with the scene)
   glass.draw(clock(), Math.max(flash, dI));
+}
+
+// ---- cracked-glass shard map -> composite shader (uploaded once per shatter / resize, not every frame)
+let glassTex = null, glassUploadedFor = null;
+function syncGlassGPU(c, lightLevel) {
+  const gs = glass.gpuState(clock());
+  if (!glassTex) {
+    glassTex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, glassTex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([128, 128, 0, 255]));
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  }
+  gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D, glassTex); gl.uniform1i(c.uGlass, 4);
+  if (gs.alpha > 0 && gs.map) {
+    if (glassUploadedFor !== gs.map) {
+      gl.bindTexture(gl.TEXTURE_2D, glassTex);
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, gs.map);
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+      glassUploadedFor = gs.map;
+    }
+    gl.uniform4f(c.uGlassP, gs.x / cssW, 1 - gs.y / cssH, gs.alpha, gs.radius);
+  } else gl.uniform4f(c.uGlassP, 0.5, 0.5, 0, 1e5);
+  gl.uniform2f(c.uGlassQ, cssW, cssH);
 }
 
 // ------------------------------------------------------------------ loop + adaptive resolution

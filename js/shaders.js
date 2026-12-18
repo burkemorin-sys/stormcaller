@@ -401,22 +401,50 @@ void main(){
 
 export const COMPOSITE = `#version 300 es
 precision highp float;
-uniform sampler2D uScene,uBolt,uB1,uB2;
+uniform sampler2D uScene,uBolt,uB1,uB2,uGlass;
 uniform vec2 uRes,uShake;
 uniform float uT,uHz,uFlash,uEnc,uExpo,uDiffuse;
 uniform vec2 uDiffC;
+uniform vec4 uGlassP;   // x,y: impact (uv, y up); z: alpha; w: propagation radius (css px)
+uniform vec2 uGlassQ;   // css width, css height
 out vec4 o;
 #define S smoothstep
 vec3 aces(vec3 x){return clamp((x*(2.51*x+.03))/(x*(2.43*x+.59)+.14),0.,1.);}
 float hash(vec2 p){return fract(sin(dot(p,vec2(12.9898,78.233)))*43758.5453);}
 void main(){
   vec2 uv=gl_FragCoord.xy/uRes;
-  vec2 su=uv+uShake;
+  // ---- cracked glass: each shard is a slightly tilted pane -> the storm behind it is refracted (shifted) by its tilt,
+  // and tilted shards catch a faint Fresnel sheen that flares when lightning flashes.
+  vec2 gOff=vec2(0.); float gSheen=0.; float gA=0.;
+  if(uGlassP.z>.001){
+    vec4 gm=texture(uGlass,uv);
+    vec2 n=(gm.rg-.5)*(2./.94);
+    vec2 cssP=vec2(uv.x*uGlassQ.x,(1.-uv.y)*uGlassQ.y);
+    vec2 imp=vec2(uGlassP.x*uGlassQ.x,(1.-uGlassP.y)*uGlassQ.y);
+    float inR=1.-smoothstep(uGlassP.w-6.,uGlassP.w+2.,distance(cssP,imp));
+    gA=uGlassP.z*inR;
+    // displacement in css px (x right, y down) -> uv (y up)
+    vec2 dpx=n*3.0*gA;
+    gOff=vec2(dpx.x/uGlassQ.x,-dpx.y/uGlassQ.y);   // css px -> uv
+    float tilt=length(n);
+    vec3 N=normalize(vec3(n*1.1,1.));
+    vec3 V=normalize(vec3((uv-.5)*vec2(uRes.x/uRes.y,1.)*.5,1.));
+    // faint sky reflection off the tilted pane (Fresnel grows as the pane tilts away from the viewer)
+    float fres=pow(1.-max(dot(N,V),0.),2.2);
+    // narrow specular glint: only shards whose tilt lines up with the light flash bright
+    vec3 Ld=normalize(vec3(-.35,.55,.75));
+    float sp=pow(max(dot(reflect(-Ld,N),V),0.),60.);
+    float lit=clamp(uFlash*1.1+uDiffuse*1.3,0.,1.6);
+    float tone=(gm.b-.5);                                   // per-shard variation
+    gSheen=gA*((fres*tilt*.018+.0015*tilt)*(0.5+.9*lit) + sp*(.015+.5*lit) + tone*.016*lit);
+  }
+  vec2 su=uv+uShake+gOff;
+  vec2 uvb=uv+gOff;
   vec4 s=texture(uScene,su);
   vec3 c=uEnc>.5?s.rgb*s.rgb*4.:s.rgb;
   float refl=s.a;
-  vec3 b=texture(uBolt,uv).rgb*4.;
-  vec3 bl=texture(uB1,uv).rgb*4.*1.0+texture(uB2,uv).rgb*4.*vec3(1.2,1.35,1.6); bl=bl/(1.+dot(bl,vec3(.3,.4,.3))*.45);
+  vec3 b=texture(uBolt,uvb).rgb*4.;
+  vec3 bl=texture(uB1,uvb).rgb*4.*1.0+texture(uB2,uvb).rgb*4.*vec3(1.2,1.35,1.6); bl=bl/(1.+dot(bl,vec3(.3,.4,.3))*.45);
   if(refl>.001){
     float dy=uHz-uv.y;
     vec2 r=vec2(uv.x+(sin(uv.y*380.+uT*2.3)+.6*sin(uv.y*170.-uT*1.4+uv.x*30.))*.0035*(1.+dy*4.),uHz+dy*.95+sin(uv.x*70.+uT*1.7)*.002);
@@ -436,6 +464,7 @@ void main(){
   }
   c+=b+bl;
   c*=(1.+uFlash*.2)*uExpo;
+  c+=vec3(.80,.86,1.)*max(gSheen,0.);
   c=aces(c*1.25);
   // grade: cool shadows, warm highlights, a touch more saturation
   float l=dot(c,vec3(.2126,.7152,.0722));
