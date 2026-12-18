@@ -1,7 +1,10 @@
 // Stormcaller audio.
-//  * Thunder: real CC0 recordings (BigSoundBank, see AUDIO_CREDITS.md) layered at runtime with a synthesized
-//    N-wave "tearing" crack and a sub-bass boom, a coastal echo convolver, small-speaker EQ + harmonic exciter,
-//    and a compressor / limiter master chain.  Falls back to a fully synthesized thunder until samples decode.
+//  * Thunder (v3, "cracking"): real close-range CC0 thunderclap recordings (c01..c03) whose crack transient is
+//    trimmed to fire with the bolt, plus a DRY synthesized electric whip-crack (0-50 ms) and a jagged tearing
+//    crackle (20-350 ms) that bypass the thunder EQ and the reverb.  The recorded clap keeps its own crack, gets a
+//    mud cut and low-mid punch, and only its rolling tail is sent to the coastal echo.  BigSoundBank rumbles
+//    (t01..t11) are the rolling tails and the far thunder.  A gentle, transient-preserving master chain.
+//    Falls back to a fully synthesized thunder until samples decode.
 //  * Ambience: real rain + surf loops (CC0) over synthesized wind and a distant grumble.
 const BASE = new URL('../audio/', import.meta.url).href;
 const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
@@ -24,7 +27,8 @@ export class StormAudio {
     this.keepRaw = false;
   }
   get ready() { return !!this.ctx && this.ctx.state === 'running'; }
-  get samplesReady() { return !!this.man && this.man.thunder.filter((t) => this.buf[t.f]).length >= 3; }
+  get samplesReady() { return !!this.man && ((this.man.close || []).some((t) => this.buf[t.f]) || this.man.thunder.filter((t) => this.buf[t.f]).length >= 3); }
+  get closeReady() { return !!this.man && (this.man.close || []).some((t) => this.buf[t.f]); }
   get activeVoices() { return this.voices.length; }
 
   // ---------------------------------------------------------------- asset loading (works before the context exists)
@@ -34,7 +38,7 @@ export class StormAudio {
       try {
         this.ext = this.ext || pickExt();
         this.man = await (await fetch(BASE + 'manifest.json')).json();
-        const names = [this.man.rain.f, ...this.man.thunder.map((t) => t.f), this.man.surf.f];
+        const names = [...(this.man.close || []).map((t) => t.f), this.man.rain.f, ...this.man.thunder.map((t) => t.f), this.man.surf.f];
         await Promise.all(names.map(async (n) => {
           try { const r = await fetch(`${BASE}${n}.${this.ext}`); if (r.ok) this.raw[n] = await r.arrayBuffer(); } catch (_) {}
         }));
@@ -46,7 +50,7 @@ export class StormAudio {
     await this.preload();
     if (!this.man) return;
     const ctx = this.ctx;
-    const order = [this.man.rain.f, ...this.man.thunder.map((t) => t.f), this.man.surf.f];
+    const order = [...(this.man.close || []).map((t) => t.f), this.man.rain.f, ...this.man.thunder.map((t) => t.f), this.man.surf.f];
     for (const n of order) {
       const data = this.raw[n]; if (!data) continue;
       try {
@@ -129,30 +133,83 @@ export class StormAudio {
     }
     return ir;
   }
-  // synthesized "tearing" crack: many N-wave shocks from along the channel, arriving at different times
-  _makeCracks(n = 6) {
-    const ctx = this.ctx, sr = ctx.sampleRate; this.cracks = [];
+  // DRY electric whip-crack: a steep shock front (N-wave) + a burst of jagged micro-discharges, mostly 2-12 kHz, ~60 ms
+  _makeSnaps(n = 8) {
+    const ctx = this.ctx, sr = ctx.sampleRate; this.snaps = [];
     for (let v = 0; v < n; v++) {
-      const len = Math.floor(sr * 1.3), buf = ctx.createBuffer(2, len, sr);
+      const len = Math.floor(sr * 0.07), buf = ctx.createBuffer(2, len, sr);
       let peak = 0;
       for (let ch = 0; ch < 2; ch++) {
-        const d = buf.getChannelData(ch); let lp = 0;
-        for (let i = 0; i < len; i++) {
-          const t = i / sr, e = Math.exp(-t / 0.03) * 0.8 + Math.exp(-t / 0.2) * 0.14;
-          const w = Math.random() * 2 - 1; lp += (w - lp) * 0.5;
-          d[i] = (w - lp * 0.4) * e * (0.3 + 0.7 * Math.random() * Math.random());
+        const d = buf.getChannelData(ch);
+        // main shock: asymmetric N-wave, ~0.35-0.6 ms wide, with a couple of close reflections off the ground / channel
+        const fronts = [[0.0004, 1.0, 0.00035 + Math.random() * 0.00025]];
+        const nr = 1 + Math.floor(Math.random() * 3);
+        for (let k = 0; k < nr; k++) fronts.push([0.002 + Math.random() * 0.012, (0.35 + Math.random() * 0.4) * Math.pow(0.7, k), 0.0003 + Math.random() * 0.0004]);
+        for (const [t0, A, w] of fronts) {
+          const s0 = Math.floor((t0 + ch * 0.00004) * sr), ww = Math.max(3, Math.floor(w * sr));
+          for (let j = 0; j < ww * 3 && s0 + j < len; j++) {
+            const u = j / ww;
+            d[s0 + j] += A * (u < 1 ? 1 - 2 * u : -Math.exp(-(u - 1) * 1.6));   // sharp rise, linear drop through zero, short negative recovery
+          }
         }
-        const T = 0.45 + Math.random() * 0.55, N = 36 + Math.floor(Math.random() * 34);
+        // jagged micro-discharges right after the front (the "rip"), bright and irregular
+        const N = 26 + Math.floor(Math.random() * 22);
         for (let k = 0; k < N; k++) {
-          const t = 0.0012 + (k === 0 ? 0 : T * Math.pow(Math.random(), 1.8)) + ch * Math.random() * 0.0009;
-          const A = k === 0 ? 1.4 : (0.25 + 0.75 * Math.random()) * Math.pow(Math.max(0, 1 - t / (T + 0.003)), 1.1);
-          const w = Math.floor(sr * (0.0006 + Math.random() * 0.0024)), s0 = Math.floor(t * sr);
-          for (let j = 0; j < w && s0 + j < len; j++) d[s0 + j] += A * (1 - 2 * (j / w));
+          const t = 0.0008 + 0.05 * Math.pow(Math.random(), 1.7);
+          const A = (0.12 + 0.5 * Math.random()) * Math.exp(-t / 0.016);
+          const w = Math.max(2, Math.floor(sr * (0.00008 + Math.random() * 0.00035))), s0 = Math.floor((t + ch * Math.random() * 0.0002) * sr);
+          const pol = Math.random() < 0.5 ? -1 : 1;
+          for (let j = 0; j < w && s0 + j < len; j++) d[s0 + j] += pol * A * (1 - 2 * (j / w));
+        }
+        // bright crackle noise, very short
+        let hp = 0, prev = 0;
+        for (let i = 0; i < len; i++) {
+          const t = i / sr, w = Math.random() * 2 - 1; hp = 0.72 * (hp + w - prev); prev = w;
+          d[i] += hp * 0.28 * Math.exp(-t / 0.012);
+        }
+        // one-pole high-pass ~1.1 kHz so the snap is all crack, no thud
+        let y = 0, xl = 0; const a = Math.exp(-2 * Math.PI * 1100 / sr);
+        for (let i = 0; i < len; i++) { const x = d[i]; y = a * (y + x - xl); xl = x; d[i] = y; }
+        for (let i = 0; i < len; i++) peak = Math.max(peak, Math.abs(d[i]));
+      }
+      for (let ch = 0; ch < 2; ch++) { const d = buf.getChannelData(ch); for (let i = 0; i < len; i++) d[i] /= peak * 1.02; }
+      this.snaps.push(buf);
+    }
+  }
+  // jagged tearing crackle: multi-leader micro-cracks / branched discharges, 0.8-7 kHz, over ~380 ms
+  _makeTears(n = 6) {
+    const ctx = this.ctx, sr = ctx.sampleRate; this.tears = [];
+    for (let v = 0; v < n; v++) {
+      const len = Math.floor(sr * 0.4), buf = ctx.createBuffer(2, len, sr);
+      let peak = 0;
+      for (let ch = 0; ch < 2; ch++) {
+        const d = buf.getChannelData(ch);
+        // clusters of micro-cracks (branch points), each cluster a handful of impulses a few ms apart
+        const clusters = 5 + Math.floor(Math.random() * 5);
+        for (let c = 0; c < clusters; c++) {
+          const tc = 0.012 + 0.33 * Math.pow((c + Math.random()) / clusters, 0.8);
+          const Ac = (0.45 + 0.55 * Math.random()) * Math.pow(1 - tc / 0.42, 0.8);
+          const m = 3 + Math.floor(Math.random() * 7);
+          for (let k = 0; k < m; k++) {
+            const t = tc + Math.random() * 0.018 + ch * Math.random() * 0.0006;
+            const A = Ac * (0.3 + 0.7 * Math.random()) * (k === 0 ? 1.3 : 1);
+            const w = Math.max(3, Math.floor(sr * (0.00025 + Math.random() * 0.0012))), s0 = Math.floor(t * sr);
+            const pol = Math.random() < 0.5 ? -1 : 1;
+            for (let j = 0; j < w * 2 && s0 + j < len; j++) { const u = j / w; d[s0 + j] += pol * A * (u < 1 ? 1 - 2 * u : -0.3 * Math.exp(-(u - 1) * 2)); }
+          }
+        }
+        // ripping noise between the cracks: band-limited, irregularly modulated
+        let lo = 0, lo2 = 0, mod = 0.5;
+        for (let i = 0; i < len; i++) {
+          const t = i / sr, w = Math.random() * 2 - 1;
+          lo += (w - lo) * 0.55; lo2 += (lo - lo2) * 0.12;
+          if ((i & 63) === 0) mod = 0.25 + 0.75 * Math.random() * Math.random();
+          d[i] += (lo - lo2) * 0.55 * mod * Math.exp(-t / 0.13) * (t < 0.006 ? t / 0.006 : 1);
         }
         for (let i = 0; i < len; i++) peak = Math.max(peak, Math.abs(d[i]));
       }
-      for (let ch = 0; ch < 2; ch++) { const d = buf.getChannelData(ch); for (let i = 0; i < len; i++) d[i] /= peak * 1.05; }
-      this.cracks.push(buf);
+      for (let ch = 0; ch < 2; ch++) { const d = buf.getChannelData(ch); for (let i = 0; i < len; i++) d[i] /= peak * 1.02; }
+      this.tears.push(buf);
     }
   }
   _softClipCurve(drive = 1) {
@@ -166,36 +223,45 @@ export class StormAudio {
     this.white = this._noise(4, 'white');
     this.pink = this._noise(6, 'pink');
     this.brown = this._noise(10, 'brown');
-    // ---- master chain: glue compressor -> brickwall-ish limiter -> soft clip (never clips on phone speakers)
+    // ---- master chain: light glue compressor -> peak limiter -> soft clip (never clips on phone speakers).
+    // v3: the compressor barely touches single strikes (threshold -7) and the limiter is a safety net at -1.5 dB, so the
+    // crack transient is not squashed or pumped; rapid taps are handled by voice ducking instead.
     this.master = this._gain(this.muted ? 0 : 1);
     const comp = ctx.createDynamicsCompressor();
-    comp.threshold.value = -13; comp.knee.value = 10; comp.ratio.value = 2.4; comp.attack.value = 0.022; comp.release.value = 0.32;
+    comp.threshold.value = -7; comp.knee.value = 8; comp.ratio.value = 2.0; comp.attack.value = 0.012; comp.release.value = 0.22;
     const lim = ctx.createDynamicsCompressor();
-    lim.threshold.value = -3; lim.knee.value = 2; lim.ratio.value = 20; lim.attack.value = 0.0012; lim.release.value = 0.09;
-    const clip = ctx.createWaveShaper(); clip.curve = this._softClipCurve(1.1); clip.oversample = '2x';
-    this.out = this._gain(0.93);
+    lim.threshold.value = -2.5; lim.knee.value = 1; lim.ratio.value = 20; lim.attack.value = 0.002; lim.release.value = 0.06;
+    const clip = ctx.createWaveShaper(); clip.curve = this._softClipCurve(1.0); clip.oversample = '4x';
+    this.out = this._gain(0.9);
     this.master.connect(comp).connect(lim).connect(clip).connect(this.out).connect(ctx.destination);
     this.comp = comp; this.lim = lim;
     this.dry = this._gain(1); this.dry.connect(this.master);
 
-    // ---- thunder bus: EQ tuned for small speakers + harmonic exciter (phones can't make 40 Hz, so synthesize 80-250 Hz overtones of it)
+    // ---- thunder bus (recorded clap, boom, rolls): cut sub that phones can't reproduce, keep the 90-170 Hz chest punch,
+    //      cut mud at 200-350 Hz, lift presence 2-6 kHz, and NO high cut: the recorded crack stays intact.
     this.tBus = this._gain(1);
-    const hp = this._filter('highpass', 26, 0.7);
-    const sh = this._filter('lowshelf', 80, 0.7); sh.gain.value = 3;
-    const pk1 = this._filter('peaking', 135, 0.9); pk1.gain.value = 4.5;
-    const pk2 = this._filter('peaking', 420, 0.8); pk2.gain.value = -2.5;
-    const pk3 = this._filter('peaking', 2800, 0.9); pk3.gain.value = 2;
-    const hs = this._filter('highshelf', 6500, 0.7); hs.gain.value = -5;
-    this.tBus.connect(hp).connect(sh).connect(pk1).connect(pk2).connect(pk3).connect(hs).connect(this.master);
-    const exL = this._filter('lowpass', 150, 0.7), exS = ctx.createWaveShaper(); exS.curve = this._softClipCurve(5);
-    const exH = this._filter('highpass', 95, 0.7), exL2 = this._filter('lowpass', 460, 0.7), exG = this._gain(0.55);
+    const hp = this._filter('highpass', 42, 0.7);
+    const ls = this._filter('lowshelf', 110, 0.7); ls.gain.value = 2.5;
+    const pk1 = this._filter('peaking', 130, 1.0); pk1.gain.value = 1.5;
+    const pk2 = this._filter('peaking', 280, 1.1); pk2.gain.value = -4.5;
+    const pk3 = this._filter('peaking', 3200, 0.8); pk3.gain.value = 3.5;
+    const hs = this._filter('highshelf', 6500, 0.7); hs.gain.value = 2;
+    this.tBus.connect(hp).connect(ls).connect(pk1).connect(pk2).connect(pk3).connect(hs).connect(this.master);
+    // small-speaker translation of the boom: harmonics of the 60-170 Hz punch (exciter), lighter than before
+    const exL = this._filter('lowpass', 170, 0.7), exS = ctx.createWaveShaper(); exS.curve = this._softClipCurve(4);
+    const exH = this._filter('highpass', 110, 0.7), exL2 = this._filter('lowpass', 520, 0.7), exG = this._gain(0.35);
     this.tBus.connect(exL).connect(exS).connect(exH).connect(exL2).connect(exG).connect(this.master);
-    // coastal echo
+    // ---- dry crack bus: the electric snap + tearing crackle go straight to the master, never through reverb or thunder EQ
+    this.crackBus = this._gain(1);
+    const chp = this._filter('highpass', 650, 0.7), cpk = this._filter('peaking', 4800, 0.7); cpk.gain.value = 2.5;
+    this.crackBus.connect(chp).connect(cpk).connect(this.master);
+    // coastal echo: fed only by the rolling tail (the send is delayed 180 ms and faded in), so it never smears the crack
     this.verb = ctx.createConvolver(); this.verb.buffer = this._makeIR();
     this.verbIn = this._gain(1);
-    const vhp = this._filter('highpass', 40, 0.7), vlp = this._filter('lowpass', 2600, 0.7);
-    this.verbIn.connect(this.verb).connect(vhp).connect(vlp).connect(this._gain(0.8)).connect(this.master);
-    this._makeCracks(6);
+    const vhp = this._filter('highpass', 60, 0.7), vlp = this._filter('lowpass', 4200, 0.7);
+    this.verbIn.connect(this.verb).connect(vhp).connect(vlp).connect(this._gain(0.7)).connect(this.master);
+    this._makeSnaps(8);
+    this._makeTears(6);
 
     if (opts.bed === false) { this._nextWave = Infinity; return; }
     // ---- ambience: synthesized bed (instant, also the fallback) + real rain / surf loops that fade in when decoded
@@ -249,6 +315,7 @@ export class StormAudio {
 
   // ---------------------------------------------------------------- thunder
   _pick(list) {
+    if (!list.length) return null;          // nothing decoded yet (e.g. rumble files still loading)
     const pool = list.filter((t) => !this._recent.includes(t.f));
     const t = (pool.length ? pool : list)[Math.floor(Math.random() * (pool.length ? pool.length : list.length))];
     this._recent.push(t.f); if (this._recent.length > 4) this._recent.shift();
@@ -285,7 +352,7 @@ export class StormAudio {
   }
   _release(v) {
     v.dead = true;
-    try { v.bus.disconnect(); v.send && v.send.disconnect(); } catch (_) {}
+    try { v.bus.disconnect(); v.crack && v.crack.disconnect(); v.send && v.send.disconnect(); } catch (_) {}
     for (const n of v.nodes) { try { n.disconnect(); } catch (_) {} }
   }
   _sub(v, out, t, { amp, f0, f1, dur, pan = 0 }) {
@@ -303,16 +370,50 @@ export class StormAudio {
     g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(amp * 0.85, t + 0.04); g.gain.exponentialRampToValueAtTime(0.0008, t + dur * 1.35);
     n.start(t, Math.random() * 6); n.stop(t + dur * 1.35 + 0.05); this._track(v, n, [lp, g]); v.end = Math.max(v.end, t + dur * 1.4);
   }
-  _crack(v, out, t, { amp, rate, near, pan }) {
-    const ctx = this.ctx, b = this.cracks[Math.floor(Math.random() * this.cracks.length)];
+  // play a synthesized crack buffer (snap or tear) into the DRY crack bus
+  _dry(v, bufs, t, { amp, rate = 1, pan = 0, hp = 0, lp = 0 }) {
+    const ctx = this.ctx, b = bufs[Math.floor(Math.random() * bufs.length)];
     const s = ctx.createBufferSource(); s.buffer = b; s.playbackRate.value = rate;
-    const hp = this._filter('highpass', 520 + Math.random() * 300, 0.7);
-    const pk = this._filter('peaking', 2200 + Math.random() * 1600, 1); pk.gain.value = 5;
-    const lp = this._filter('lowpass', 2500 + near * 9000, 0.7);
-    const g = this._gain(amp), pn = ctx.createStereoPanner ? ctx.createStereoPanner() : null;
-    s.connect(hp).connect(pk).connect(lp).connect(g);
-    if (pn) { pn.pan.value = clamp(pan, -1, 1); g.connect(pn); pn.connect(out); } else g.connect(out);
-    s.start(t); s.stop(t + b.duration / rate + 0.05); this._track(v, s, [hp, pk, lp, g, pn]); v.end = Math.max(v.end, t + b.duration / rate + 0.1);
+    let node = s; const nodes = [];
+    if (hp) { const f = this._filter('highpass', hp, 0.7); node.connect(f); node = f; nodes.push(f); }
+    if (lp) { const f = this._filter('lowpass', lp, 0.7); node.connect(f); node = f; nodes.push(f); }
+    const g = this._gain(amp); node.connect(g); nodes.push(g);
+    const pn = ctx.createStereoPanner ? ctx.createStereoPanner() : null;
+    if (pn) { pn.pan.value = clamp(pan, -1, 1); g.connect(pn); pn.connect(v.crack); nodes.push(pn); } else g.connect(v.crack);
+    s.start(t); s.stop(t + b.duration / rate + 0.02); this._track(v, s, nodes); v.end = Math.max(v.end, t + b.duration / rate + 0.1);
+  }
+  // close-range recorded thunderclap: starts so that its crack transient lands at tHit. Optional gentle low-pass for distance.
+  _close(v, out, tHit, c, { rate, gain, tail, lp = 0, attack = 0.0015 }) {
+    const ctx = this.ctx, b = this.buf[c.f];
+    const s = ctx.createBufferSource(); s.buffer = b; s.playbackRate.value = rate;
+    const lead = c.crackT / rate;                      // pre-roll before the crack
+    const t = tHit - lead;
+    const off = t < 0 ? -t * rate : 0;
+    let node = s; const nodes = [];
+    if (lp) { const f = this._filter('lowpass', lp, 0.6); node.connect(f); node = f; nodes.push(f); }
+    const g = this._gain(0); node.connect(g); node = g; nodes.push(g);
+    const pn = ctx.createStereoPanner ? ctx.createStereoPanner() : null;
+    if (pn) { pn.pan.value = 0; node.connect(pn); node = pn; nodes.push(pn); }
+    node.connect(out);
+    const ts = Math.max(0, t);
+    g.gain.setValueAtTime(0, ts); g.gain.linearRampToValueAtTime(gain, ts + attack);
+    const tl = Math.min(tail, (b.duration - c.crackT) / rate - 0.05);
+    g.gain.setValueAtTime(gain, ts + lead + tl * 0.45);
+    g.gain.linearRampToValueAtTime(gain * 0.35, ts + lead + tl * 0.75); g.gain.linearRampToValueAtTime(0, ts + lead + tl);
+    s.start(ts, off); s.stop(ts + lead + tl + 0.05);
+    this._track(v, s, nodes); v.end = Math.max(v.end, ts + lead + tl + 0.1);
+  }
+  // chest punch that small speakers can reproduce: 120 -> 75 Hz sine + its octave, short and tight
+  _punch(v, out, t, { amp, f0 = 120, f1 = 72, dur = 0.55 }) {
+    const ctx = this.ctx;
+    const mk = (type, a, ff0, ff1, d, atk) => {
+      const o = ctx.createOscillator(); o.type = type; const g = this._gain(0);
+      o.frequency.setValueAtTime(ff0, t); o.frequency.exponentialRampToValueAtTime(ff1, t + d * 0.8);
+      g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(a, t + atk); g.gain.exponentialRampToValueAtTime(0.0008, t + d);
+      o.connect(g).connect(out); o.start(t); o.stop(t + d + 0.05); this._track(v, o, [g]); v.end = Math.max(v.end, t + d + 0.1);
+    };
+    mk('sine', amp, f0, f1, dur, 0.006);
+    mk('triangle', amp * 0.45, f0 * 2, f1 * 2, dur * 0.6, 0.004);
   }
 
   // dist: 0 near .. 1 far, pan -1..1, power 1 normal / 2 charged megabolt, extraDelay: flash-to-thunder lead, at: absolute ctx time (offline)
@@ -324,27 +425,38 @@ export class StormAudio {
     if (!this.samplesReady) { this.stats.synthThunders++; return this._thunderSynth(dist, pan, power, extraDelay); }
     this.stats.sampleThunders++;
     const near = 1 - dist, mega = power >= 1.5;
-    const t0 = now + extraDelay + 0.03 + dist * dist * 1.6 + R() * 0.1;
-    const th = this.man.thunder, claps = th.filter((t) => t.kind === 'clap' && this.buf[t.f]), longs = th.filter((t) => t.dur >= 17 && this.buf[t.f]);
-    const all = th.filter((t) => this.buf[t.f]);
+    // close bolts crack almost with the return stroke (0-25 ms jitter); the delay grows with distance
+    const t0 = now + extraDelay + (dist < 0.5 ? R() * 0.025 : 0.02 + (dist - 0.5) * (dist - 0.5) * 6.4 + R() * (0.03 + dist * 0.08));
+    const th = this.man.thunder, all = th.filter((t) => this.buf[t.f]);
+    const close = (this.man.close || []).filter((t) => this.buf[t.f]);
 
-    // ---- voice management: cap polyphony, duck older rumbles so rapid taps stay punchy and clean
+    // ---- voice management: cap polyphony, duck older rumbles (tails) so rapid taps stay punchy and clean;
+    //      the dry crack of an older voice is ducked much less, so every new tap still cracks through.
     const act = this._prune(now);
     const crowd = act.length;
-    for (const o of act) { o.duck *= crowd > 2 ? 0.58 : 0.76; o.bus.gain.setTargetAtTime(o.duck, now, 0.07); }
+    for (const o of act) {
+      o.duck *= crowd > 2 ? 0.58 : 0.76; o.bus.gain.setTargetAtTime(o.duck, now, 0.07);
+      if (o.crack) { o.cduck *= crowd > 2 ? 0.8 : 0.9; o.crack.gain.setTargetAtTime(o.cduck, now, 0.05); }
+    }
     while (act.length >= MAX_VOICES) {
       const o = act.shift(); o.dead = true; this.stats.killed++;
       o.bus.gain.cancelScheduledValues(now); o.bus.gain.setTargetAtTime(0, now, 0.09);
+      if (o.crack) { o.crack.gain.cancelScheduledValues(now); o.crack.gain.setTargetAtTime(0, now, 0.06); }
       setTimeout(() => this._release(o), 700);      // sources end on their own; the bus is already silent
       if (this.offline) this._release(o);
     }
-    const v = { bus: this._gain(1), nodes: [], n: 0, end: t0 + 1, duck: 1, power, dead: false };
-    const send = this._gain((0.28 + dist * 0.5) * (mega ? 1.25 : 1) * (crowd > 2 ? 0.7 : 1)); v.send = send;
-    send.connect(this.verbIn);
+    const v = { bus: this._gain(1), crack: this._gain(1), nodes: [], n: 0, end: t0 + 1, duck: 1, cduck: 1, power, dead: false };
+    // reverb send: only the rolling tail. The send opens 180 ms after the strike and is delayed, so the crack stays dry.
+    const send = this._gain(0); v.send = send;
+    const dly = ctx.createDelay(1.0); dly.delayTime.value = 0.12 + dist * 0.2;
+    send.connect(dly).connect(this.verbIn); v.nodes.push(dly);
+    const wet = (0.22 + dist * 0.45) * (mega ? 1.3 : 1) * (crowd > 2 ? 0.7 : 1);
+    send.gain.setValueAtTime(0, Math.max(0, t0)); send.gain.setValueAtTime(0, t0 + 0.18); send.gain.linearRampToValueAtTime(wet, t0 + 0.6);
     const vp = ctx.createStereoPanner ? ctx.createStereoPanner() : null;
     const P = clamp(pan, -1, 1) * 0.8;
-    if (vp) { vp.pan.value = P; v.bus.connect(vp); vp.connect(this.tBus); vp.connect(send); v.nodes.push(vp); }
-    else { v.bus.connect(this.tBus); v.bus.connect(send); }
+    if (vp) { vp.pan.value = P; v.bus.connect(vp); vp.connect(this.tBus); vp.connect(send); v.nodes.push(vp);
+      const cp = ctx.createStereoPanner(); cp.pan.value = P * 0.7; v.crack.connect(cp); cp.connect(this.crackBus); v.nodes.push(cp); }
+    else { v.bus.connect(this.tBus); v.bus.connect(send); v.crack.connect(this.crackBus); }
     this.voices.push(v);
 
     // ---- loudness falls off with distance
@@ -352,51 +464,59 @@ export class StormAudio {
     const out = v.bus;
     const sp = () => (R() * 2 - 1) * 0.5;
     const busy = crowd >= 3;                    // many overlapping strikes: fewer layers per voice
+    const sharp = clamp((near - 0.3) / 0.45, 0, 1);   // 0 at dist .7 .. 1 at dist <= .25
+    const pickClose = () => this._pick(close);
 
-    if (mega) {
-      // ---- the big one: slow, huge, several long rolls stacked at different depths
-      const main = this._pick(longs.length ? longs : all);
-      const rm = 0.8 + R() * 0.08;
-      this._layer(v, out, t0, { t: main, off: Math.max(0, main.hitT - 0.05), rate: rm, gain: 0.72 * lvl, punch: 0.75, lp: 6000, tail: 11 + R() * 2.5, attack: 0.012, pan: sp() });
-      const b2 = this._pick(longs.length ? longs : all);
-      this._layer(v, out, t0 + 0.07, { t: b2, off: Math.max(0, b2.hitT - 0.05), rate: 0.66 + R() * 0.08, gain: 0.4 * lvl, lp: 420, lpEnd: 160, tail: 12 + R() * 2, attack: 0.03, pan: sp(), irregular: true });
-      const b3 = this._pick(all);
-      this._layer(v, out, t0 + 0.9 + R() * 0.8, { t: b3, off: R() * 1.5, rate: 0.74 + R() * 0.1, gain: 0.3 * lvl, lp: 380, lpEnd: 140, tail: 9 + R() * 2, attack: 0.25, pan: sp(), irregular: true });
-      const b4 = this._pick(all);
-      this._layer(v, out, t0 + 2.4 + R() * 1.4, { t: b4, off: R() * 2.5, rate: 0.7 + R() * 0.1, gain: 0.22 * lvl, lp: 320, lpEnd: 120, tail: 8 + R() * 2, attack: 0.5, pan: sp(), irregular: true });
-      this._crack(v, out, t0 + 0.05 / rm - 0.004, { amp: 1.0 * lvl, rate: 0.8 + R() * 0.12, near, pan: sp() });
-      this._crack(v, out, t0 + 0.05 / rm + 0.06 + R() * 0.06, { amp: 0.7 * lvl, rate: 0.7 + R() * 0.1, near, pan: sp() });
-      this._sub(v, out, t0 + 0.04 / rm, { amp: 1.35 * lvl, f0: 58, f1: 25, dur: 2.6 });
-      this._sub(v, out, t0 + 0.9, { amp: 0.6 * lvl, f0: 44, f1: 24, dur: 2.2 });
-    } else if (near > 0.5) {
-      // ---- close strike: crack + boom + a loud clap with rolls behind it
-      const main = this._pick(claps.length ? claps : all);
-      const rm = 0.84 + R() * 0.16;
-      const onset = 0.05 / rm;
-      this._layer(v, out, t0, { t: main, off: Math.max(0, main.hitT - 0.05), rate: rm, gain: 0.64 * lvl, punch: 0.75, lp: 7000, tail: 5.5 + R() * 3.5 + (1 - dist) * 1, attack: 0.01, pan: sp() });
-      this._crack(v, out, t0 + onset - 0.004, { amp: (0.55 + 0.5 * near) * lvl, rate: 0.88 + R() * 0.24, near, pan: sp() * 0.5 });
-      this._sub(v, out, t0 + onset * 0.8, { amp: (0.85 + 0.4 * near) * lvl, f0: 52 + R() * 12, f1: 30 + R() * 6, dur: 1.5 + R() * 0.6 });
-      if (!busy) {
+    if (close.length && (mega || near > 0.3)) {
+      // ---- close / megabolt: dry snap + tearing crackle + real close thunderclap, rolling tail behind
+      const c = pickClose();
+      const rate = (mega ? 0.9 : 0.95) + R() * 0.1;
+      const k = mega ? 1.15 : 1;
+      this._close(v, out, t0, c, { rate, gain: (mega ? 0.95 : 0.84) * lvl * (0.55 + 0.45 * sharp + (mega ? 0.2 : 0)), tail: mega ? 9 + R() * 1.5 : 5.5 + R() * 2.5, lp: sharp >= 1 ? 0 : 2500 + sharp * 12000 });
+      // dry electric snap, right on the strike
+      this._dry(v, this.snaps, t0, { amp: (1.0 + 0.3 * sharp) * lvl * k * (0.35 + 0.65 * sharp), rate: 0.92 + R() * 0.2, pan: sp() * 0.4, hp: sharp >= 1 ? 0 : 900 });
+      // tearing crackle just after it; branched / mega bolts tear more
+      const tearAmt = (0.5 + 0.22 * Math.min(power, 2)) * lvl * sharp;
+      if (tearAmt > 0.01) {
+        this._dry(v, this.tears, t0 + 0.012 + R() * 0.012, { amp: tearAmt, rate: 0.9 + R() * 0.25, pan: sp() * 0.6 });
+        if ((mega || R() < 0.5) && !busy) this._dry(v, this.tears, t0 + 0.09 + R() * 0.12, { amp: tearAmt * (mega ? 0.7 : 0.45), rate: 0.8 + R() * 0.3, pan: sp() * 0.8 });
+      }
+      if (mega) {   // restrikes: extra snaps a little later, like the mega bolt's multiple return strokes
+        this._dry(v, this.snaps, t0 + 0.07 + R() * 0.05, { amp: 0.6 * lvl, rate: 0.85 + R() * 0.15, pan: sp() * 0.6 });
+        if (R() < 0.7) this._dry(v, this.snaps, t0 + 0.18 + R() * 0.08, { amp: 0.42 * lvl, rate: 0.8 + R() * 0.2, pan: sp() * 0.8 });
+      }
+      this._punch(v, out, t0 + 0.012, { amp: (mega ? 0.6 : 0.38) * lvl * (0.5 + 0.5 * sharp), f0: (mega ? 105 : 120) + R() * 15, f1: 70 + R() * 8, dur: mega ? 1.1 : 0.55 });
+      // rolling tail from the rumble recordings, starting after the clap has cracked
+      if (!busy || mega) {
         const b2 = this._pick(all);
-        this._layer(v, out, t0 + 0.3 + R() * 0.6, { t: b2, off: Math.max(0, b2.hitT) + R() * 1.2, rate: 0.72 + R() * 0.18, gain: 0.3 * lvl, lp: 360, lpEnd: 150, tail: 5.5 + R() * 3, attack: 0.18, pan: sp(), irregular: true });
-        if (R() < 0.6) {
-          const b3 = this._pick(all);
-          this._layer(v, out, t0 + 1.4 + R() * 2.2, { t: b3, off: R() * 3, rate: 0.78 + R() * 0.15, gain: 0.2 * lvl, lp: 320, lpEnd: 130, tail: 5 + R() * 3, attack: 0.4, pan: sp(), irregular: true });
-        }
+        if (b2) this._layer(v, out, t0 + 0.45 + R() * 0.5, { t: b2, off: Math.max(0, b2.hitT) + R() * 1.2, rate: (mega ? 0.7 : 0.76) + R() * 0.16, gain: (mega ? 0.6 : 0.48) * lvl, lp: 700, lpEnd: 150, tail: (mega ? 10 : 5.5) + R() * 3, attack: 0.3, pan: sp(), irregular: true });
+      }
+      if (mega) {
+        const b3 = this._pick(all);
+        if (b3) this._layer(v, out, t0 + 2.2 + R() * 1.2, { t: b3, off: R() * 2.5, rate: 0.7 + R() * 0.12, gain: 0.38 * lvl, lp: 420, lpEnd: 120, tail: 8 + R() * 2, attack: 0.5, pan: sp(), irregular: true });
+        this._punch(v, out, t0 + 0.9, { amp: 0.3 * lvl, f0: 90, f1: 60, dur: 1.4 });
+      } else if (!busy && R() < 0.6) {
+        const b3 = this._pick(all);
+        if (b3) this._layer(v, out, t0 + 1.6 + R() * 2.0, { t: b3, off: R() * 3, rate: 0.78 + R() * 0.15, gain: 0.3 * lvl, lp: 400, lpEnd: 130, tail: 5 + R() * 3, attack: 0.4, pan: sp(), irregular: true });
       }
     } else if (near > 0.22) {
-      // ---- middle distance: muffled clap, a softer snap, rolling growl
-      const main = this._pick(claps.length ? claps : all);
-      const rm = 0.88 + R() * 0.16;
-      this._layer(v, out, t0, { t: main, off: Math.max(0, main.hitT - 0.12), rate: rm, gain: 0.68 * lvl, punch: 0.4, lp: 700 + near * 2500, lpEnd: 220, tail: 5 + R() * 3.5, attack: 0.06, pan: sp() });
-      if (near > 0.32) this._crack(v, out, t0 + 0.05 / rm, { amp: 0.4 * lvl * (near - 0.2) * 3, rate: 0.8 + R() * 0.15, near: near * 0.45, pan: sp() * 0.5 });
-      this._sub(v, out, t0 + 0.05, { amp: 0.5 * lvl, f0: 46, f1: 29, dur: 1.4 });
-      if (!busy && R() < 0.7) { const b2 = this._pick(all); this._layer(v, out, t0 + 0.5 + R() * 1.2, { t: b2, off: R() * 2.5, rate: 0.75 + R() * 0.2, gain: 0.22 * lvl, lp: 300, lpEnd: 140, tail: 5 + R() * 3, attack: 0.35, pan: sp(), irregular: true }); }
+      // ---- middle distance: the close clap heard from farther away (duller, later), a faint snap, rolling growl
+      if (close.length) {
+        const c = pickClose();
+        this._close(v, out, t0, c, { rate: 0.92 + R() * 0.1, gain: 0.8 * lvl, tail: 5 + R() * 3, lp: 900 + near * 3000, attack: 0.004 });
+        this._dry(v, this.snaps, t0, { amp: 0.22 * lvl * (near - 0.22) / 0.3, rate: 0.85 + R() * 0.15, pan: sp() * 0.5, lp: 3500 });
+      } else {
+        const main = this._pick(all);
+        if (main) this._layer(v, out, t0, { t: main, off: Math.max(0, main.hitT - 0.12), rate: 0.88 + R() * 0.16, gain: 0.68 * lvl, punch: 0.4, lp: 700 + near * 2500, lpEnd: 220, tail: 5 + R() * 3.5, attack: 0.06, pan: sp() });
+      }
+      this._punch(v, out, t0 + 0.03, { amp: 0.3 * lvl, f0: 100, f1: 65, dur: 0.7 });
+      if (!busy && R() < 0.7) { const b2 = this._pick(all); if (b2) this._layer(v, out, t0 + 0.5 + R() * 1.2, { t: b2, off: R() * 2.5, rate: 0.75 + R() * 0.2, gain: 0.22 * lvl, lp: 300, lpEnd: 140, tail: 5 + R() * 3, attack: 0.35, pan: sp(), irregular: true }); }
     } else {
       // ---- far: soft, late, low-passed growl; no crack
       const main = this._pick(all);
+      if (!main) return v;
       const lpf = 240 + near * 1500;
-      this._layer(v, out, t0, { t: main, off: Math.max(0, main.hitT - 0.35 + R() * 0.25), rate: 0.9 + R() * 0.2, gain: 0.85 * lvl, lp: lpf, lpEnd: 130, tail: 6.5 + R() * 4 + dist * 1.5, attack: 0.35 + dist * 0.6, pan: sp(), irregular: true });
+      this._layer(v, out, t0, { t: main, off: Math.max(0, main.hitT - 0.35 + R() * 0.25), rate: 0.9 + R() * 0.2, gain: 1.7 * lvl, lp: lpf, lpEnd: 130, tail: 6.5 + R() * 4 + dist * 1.5, attack: 0.35 + dist * 0.6, pan: sp(), irregular: true });
       this._sub(v, out, t0 + 0.2, { amp: 0.28 * lvl, f0: 40, f1: 28, dur: 1.8 });
     }
     return v;

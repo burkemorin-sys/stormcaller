@@ -39,3 +39,25 @@ Summer Rain on Terrace is "big drops of summer storm on a terrace".
   wind), a coastal echo, and a compressor / limiter. None of this changes their license status.
 
 Evaluated and **not** used: the "Rain and Thunder" soundscapes (they contain thunder, which can't be looped as a rain bed).
+
+## v3 update (2026-12-18): close-range cracking thunder
+
+The user found the previous thunder "too muffled". Analysis showed the 11 BigSoundBank "Thunder #N" recordings are distant
+rumbles: 99.5% of their energy lies below about 0.4-1.2 kHz and they contain essentially no energy in the 1.5-8 kHz crack band
+(0.00-0.11%). Three real close-range thunderclap recordings were added for the close strikes. All three are **CC0**
+("Creative Commons 0", stated on each Freesound page). The original WAV downloads on Freesound need a login, so the
+public **HQ MP3 preview** (about 180-190 kbps, full bandwidth up to about 16-20 kHz) was used instead.
+
+| File in app/audio | Source title | Author | Page (license shown on page) | File used | Used part |
+|---|---|---|---|---|---|
+| `c01` | Closeup Thunder Strike 01 | loganzsound | https://freesound.org/people/loganzsound/sounds/840628/ (CC0) | https://cdn.freesound.org/previews/840/840628_16682330-hq.mp3 | crack at 0.656 s, 7.0 s kept |
+| `c02` | Close lightning strike 2018 07 07 | csengeri | https://freesound.org/people/csengeri/sounds/434359/ (CC0) | https://cdn.freesound.org/previews/434/434359_197070-hq.mp3 | crack at 2.037 s, 9.0 s kept |
+| `c03` | Lightning Thunder Crack | Infinita08 | https://freesound.org/s/729539/ (CC0) | https://cdn.freesound.org/previews/729/729539_7818039-hq.mp3 | crack at 7.312 s, 9.0 s kept |
+
+Processing (`tools/build_audio_v3.py`): decoded to 48 kHz stereo; the crack transient was located automatically and the clip cut
+12 ms before it (0.8 ms fade-in), so the crack fires with the bolt; tail faded out; gentle -3 dB cut at 270 Hz to reduce mud;
+peak normalised to -1 dBFS (no compression, crest preserved); encoded to AAC 144 kbps `.m4a` and Opus 112 kbps `.ogg`.
+The BigSoundBank rumble files (`t01`-`t11`) are kept for rolling tails and far thunder. CC0 requires no attribution; courtesy credit:
+sounds by loganzsound, csengeri and Infinita08 from Freesound.org, and Joseph SARDIN - BigSoundBank.com.
+
+The dry electric snap and the tearing crackle are synthesized at runtime (not recordings).
