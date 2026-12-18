@@ -368,7 +368,7 @@ out vec2 vP; out vec4 vSeg; out vec3 vPr;
 void main(){
   vec2 a=aSeg.xy,b=aSeg.zw; vec2 d=b-a; float L=length(d);
   vec2 dir=L>1e-4?d/L:vec2(1.,0.); vec2 nr=vec2(-dir.y,dir.x);
-  float R=aP.x*7.5+5.;
+  float R=max(aP.x*7.5+5.,aP.x*22.);   // wide enough that big plasma glows (charge / diffuse attachment) fade out before the quad edge
   vec2 p=mix(a,b,aC.x*.5+.5)+dir*aC.x*R+nr*aC.y*R;
   vP=p; vSeg=aSeg; vPr=aP;
   gl_Position=vec4(p/uRes*2.-1.,0.,1.);
@@ -403,7 +403,8 @@ export const COMPOSITE = `#version 300 es
 precision highp float;
 uniform sampler2D uScene,uBolt,uB1,uB2;
 uniform vec2 uRes,uShake;
-uniform float uT,uHz,uFlash,uEnc,uExpo;
+uniform float uT,uHz,uFlash,uEnc,uExpo,uDiffuse;
+uniform vec2 uDiffC;
 out vec4 o;
 #define S smoothstep
 vec3 aces(vec3 x){return clamp((x*(2.51*x+.03))/(x*(2.43*x+.59)+.14),0.,1.);}
@@ -421,6 +422,17 @@ void main(){
     vec2 r=vec2(uv.x+(sin(uv.y*380.+uT*2.3)+.6*sin(uv.y*170.-uT*1.4+uv.x*30.))*.0035*(1.+dy*4.),uHz+dy*.95+sin(uv.x*70.+uT*1.7)*.002);
     vec3 rb=texture(uB1,r).rgb*4.*1.2+texture(uB2,r).rgb*4.*.9+texture(uBolt,r).rgb*4.*.35;
     c+=rb*refl*S(0.,.01,dy);
+  }
+  // 10 s hold: massive diffuse discharge. Screen-wide white-violet plasma bloom, brightest around the fingertip,
+  // with soft ionised cloud structure. Applied to the scene BEFORE the bolts are added, so the converging
+  // trunks and the bolt bloom still read as bright plasma against the glowing sky.
+  if(uDiffuse>.001){
+    vec2 dq=(uv-uDiffC)*vec2(uRes.x/uRes.y,1.);
+    float dr=length(dq);
+    float sheet=.62+.38*exp(-dr*dr*1.6);
+    float haze=.85+.15*sin(uv.x*23.+uT*3.) *sin(uv.y*17.-uT*2.2);
+    vec3 pc=mix(vec3(.50,.42,.80),vec3(.80,.76,.98),exp(-dr*2.2));   // luminous violet plasma; white only where the bolts add
+    c=mix(c,pc,clamp(uDiffuse*sheet*haze,0.,.97));
   }
   c+=b+bl;
   c*=(1.+uFlash*.2)*uExpo;

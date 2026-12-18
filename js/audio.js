@@ -574,7 +574,89 @@ export class StormAudio {
   }
 
   // ---------------------------------------------------------------- long-press charge hum / crackle
-  charge(level, pan = 0) {
+  // ---------------------------------------------------------------- 10 s hold: massive diffuse discharge + glass fracture
+  // one colossal close thunderclap (the megabolt voice, reinforced) and, layered right on the impact, a crisp glass
+  // fracture: a sharp stress crack plus a spiderweb of crystalline micro-snaps and tiny tinkling shards.
+  diffuseThunder(pan = 0) {
+    if (!this.ctx || this.muted) return;
+    this.stats.diffuse = (this.stats.diffuse || 0) + 1;
+    this.stopCharge();
+    this.thunder(0.04, pan, 2.6);
+    this.glassCrack(pan);
+  }
+  _makeGlass() {
+    const ctx = this.ctx, sr = ctx.sampleRate, dur = 1.25, len = Math.floor(sr * dur);
+    const buf = ctx.createBuffer(2, len, sr);
+    const R = Math.random;
+    for (let ch = 0; ch < 2; ch++) {
+      const d = buf.getChannelData(ch);
+      // 1) sharp glass stress crack at the impact: a very short bright burst with a hard edge + a few immediate splinters
+      const burst = (t0, A, dec, bright) => {
+        const s0 = Math.floor(t0 * sr), n = Math.floor(sr * dec * 6); let hp = 0, prev = 0;
+        for (let j = 0; j < n && s0 + j < len; j++) {
+          const w = R() * 2 - 1; hp = bright * (hp + w - prev); prev = w;
+          d[s0 + j] += hp * A * Math.exp(-(j / sr) / dec) * (j < 3 ? j / 3 : 1);
+        }
+      };
+      burst(0.001, 1.0, 0.006, 0.9);
+      burst(0.004 + R() * 0.004, 0.6, 0.004, 0.92);
+      burst(0.012 + R() * 0.006, 0.45, 0.008, 0.88);
+      // 2) spiderweb crunch: dense crystalline micro-snaps radiating outward, dense at first then thinning
+      const N = 150;
+      for (let k = 0; k < N; k++) {
+        const u = Math.pow(R(), 1.9);
+        const t = 0.006 + 0.62 * u + ch * R() * 0.0008;
+        const A = (0.18 + 0.5 * R()) * Math.exp(-t / 0.2) * (R() < 0.08 ? 1.8 : 1);
+        const s0 = Math.floor(t * sr), w = Math.max(2, Math.floor(sr * (0.00004 + R() * 0.00025)));
+        const pol = R() < 0.5 ? -1 : 1;
+        for (let j = 0; j < w * 2 && s0 + j < len; j++) { const q = j / w; d[s0 + j] += pol * A * (q < 1 ? 1 - 2 * q : -0.25 * Math.exp(-(q - 1) * 2)); }
+        // some snaps ring as tiny glass shards (short high-Q sine pings 3-11 kHz)
+        if (R() < 0.45) {
+          const f = 3000 + R() * 8000, dec = 0.004 + R() * 0.02, m = Math.floor(sr * dec * 5), ph = R() * 6.28;
+          for (let j = 0; j < m && s0 + j < len; j++) d[s0 + j] += A * 0.45 * Math.sin(ph + 2 * Math.PI * f * j / sr) * Math.exp(-(j / sr) / dec);
+        }
+      }
+      // 3) fine crackling grit between the snaps (the fracture racing across the pane), 4-14 kHz
+      let hp = 0, prev = 0;
+      for (let i = 0; i < len; i++) {
+        const t = i / sr, w = R() * 2 - 1; hp = 0.8 * (hp + w - prev); prev = w;
+        const gate = R() < 0.3 ? 1 : 0.25;
+        if (t > 0.004) d[i] += hp * 0.16 * gate * Math.exp(-t / 0.16);
+      }
+      // 4) late tinkling: a few small shards settling, sparse and quiet
+      for (let k = 0; k < 9; k++) {
+        const t = 0.45 + R() * 0.7, f = 4000 + R() * 7000, dec = 0.015 + R() * 0.04, s0 = Math.floor(t * sr), m = Math.floor(sr * dec * 5), A = 0.05 + R() * 0.08;
+        for (let j = 0; j < m && s0 + j < len; j++) d[s0 + j] += A * Math.sin(2 * Math.PI * f * j / sr) * Math.exp(-(j / sr) / dec);
+      }
+      // high-pass ~1.8 kHz: glass lives in the top, keep it out of the thunder's body
+      let y = 0, xl = 0; const a = Math.exp(-2 * Math.PI * 1800 / sr);
+      for (let i = 0; i < len; i++) { const x = d[i]; y = a * (y + x - xl); xl = x; d[i] = y; }
+      // fade the very end
+      for (let i = 0; i < len; i++) { const t = i / sr; if (t > dur - 0.15) d[i] *= (dur - t) / 0.15; }
+    }
+    let peak = 0; for (let ch = 0; ch < 2; ch++) { const d = buf.getChannelData(ch); for (let i = 0; i < len; i++) peak = Math.max(peak, Math.abs(d[i])); }
+    for (let ch = 0; ch < 2; ch++) { const d = buf.getChannelData(ch); for (let i = 0; i < len; i++) d[i] /= peak * 1.02; }
+    return buf;
+  }
+  glassCrack(pan = 0) {
+    if (!this.ctx || this.muted) return;
+    const ctx = this.ctx;
+    if (!this.glassBuf) this.glassBuf = this._makeGlass();
+    const s = ctx.createBufferSource(); s.buffer = this.glassBuf; s.playbackRate.value = 0.94 + Math.random() * 0.12;
+    const hp = this._filter('highpass', 1500, 0.7), pk = this._filter('peaking', 6500, 0.8); pk.gain.value = 2;
+    const g = this._gain(0.62);
+    s.connect(hp).connect(pk).connect(g);
+    const pn = ctx.createStereoPanner ? ctx.createStereoPanner() : null;
+    if (pn) { pn.pan.value = clamp(pan, -1, 1) * 0.5; g.connect(pn).connect(this.crackBus); } else g.connect(this.crackBus);
+    const t = ctx.currentTime + 0.004;
+    s.start(t);
+    s.onended = () => { try { s.disconnect(); hp.disconnect(); pk.disconnect(); g.disconnect(); pn && pn.disconnect(); } catch (_) {} };
+    this.stats.glassCracks = (this.stats.glassCracks || 0) + 1;
+  }
+
+  // ---------------------------------------------------------------- long-press charge hum / crackle
+  // tension (0..1) is the extra buildup from ~2.5 s toward the 10 s diffuse discharge: louder, brighter, more agitated
+  charge(level, pan = 0, tension = 0) {
     if (!this.ctx || this.muted) return;
     const ctx = this.ctx, now = ctx.currentTime;
     if (!this.chargeNodes) {
@@ -585,10 +667,12 @@ export class StormAudio {
       this.chargeNodes = { n, f, g, o, og };
     }
     const c = this.chargeNodes;
-    c.g.gain.setTargetAtTime(level * 0.22 * (Math.random() < 0.35 ? 1.6 : Math.random() * 0.6), now, 0.012);
-    c.f.frequency.setTargetAtTime(1800 + level * 3500, now, 0.05);
-    c.o.frequency.setTargetAtTime(50 + level * 70, now, 0.08);
-    c.og.gain.setTargetAtTime(level * 0.05, now, 0.05);
+    const tn = clamp(tension, 0, 1);
+    const crackle = Math.random() < 0.35 + tn * 0.3 ? 1.6 + tn * 0.6 : Math.random() * 0.6;
+    c.g.gain.setTargetAtTime(level * 0.22 * crackle * (1 + tn * 0.9), now, 0.012);
+    c.f.frequency.setTargetAtTime(1800 + level * 3500 + tn * 1800, now, 0.05);
+    c.o.frequency.setTargetAtTime(50 + level * 70 + tn * 45 + (tn > 0.7 ? Math.sin(now * 55) * 6 * tn : 0), now, 0.08);
+    c.og.gain.setTargetAtTime(level * 0.05 * (1 + tn * 2.2), now, 0.05);
   }
   stopCharge() {
     if (!this.chargeNodes) return;

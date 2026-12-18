@@ -1,6 +1,7 @@
 import { FS_TRI, SCENE, BOLT_VS, BOLT_FS, BLUR, COMPOSITE } from './shaders.js';
 import { makeBolt } from './bolt.js';
 import { StormAudio } from './audio.js';
+import { GlassLayer } from './glass.js';
 
 const qs = new URLSearchParams(location.search);
 const seedParam = qs.get('seed');
@@ -95,6 +96,7 @@ function resize() {
   canvas.width = W; canvas.height = H;
   canvas.style.width = cssW + 'px'; canvas.style.height = cssH + 'px';
   layout(); buildTargets();
+  glass.resize(cssW, cssH, Math.min(window.devicePixelRatio || 1, 3));
 }
 function buildTargets() {
   Object.values(RT).forEach(freeTarget);
@@ -105,6 +107,7 @@ function buildTargets() {
   RT.a4 = target(w4, h4, floatRT); RT.b4 = target(w4, h4, floatRT);
   RT.a8 = target(w8, h8, floatRT); RT.b8 = target(w8, h8, floatRT);
 }
+const glass = new GlassLayer(document.getElementById('glass'));
 window.addEventListener('resize', resize);
 window.addEventListener('orientationchange', () => setTimeout(resize, 150));
 resize();
@@ -112,9 +115,15 @@ resize();
 // ------------------------------------------------------------------ simulation state
 const audio = new StormAudio();
 let simT = qs.get('t') ? +qs.get('t') : 8 + rng() * 100; // start mid-storm
-const bolts = [], ripples = [], ambients = [], sparks = [];
+const bolts = [], ripples = [], ambients = [], sparks = [], sheets = [];
+const HOLD_SHATTER = 10.0;          // seconds of continuous hold that unleash the diffuse discharge + glass fracture
+let diffuse = null;                // active massive diffuse discharge { born, x, y, strokes, flick }
 const pointers = new Map();
 let shake = 0, flash = 0, expo = 1;
+// real-time clock (seconds) for the hold / glass timers, so "10 seconds" and "20 seconds" are wall-clock seconds even if
+// frames are slow; in manual (test) mode it follows the simulation clock instead so ticks advance it deterministically.
+let manual = qs.has('manual'), wallT = 0, wallLast = performance.now(), lastNow = performance.now();
+const clock = () => (manual ? simT : wallT);
 const stats = { frames: 0, ema: 16.7, strikes: 0, segs: 0, lastBolt: null };
 
 function cssToUv(x, y) { return [x / cssW, 1 - y / cssH]; }
@@ -190,6 +199,52 @@ function scheduleAmbient(t) {
 }
 let nextAmbient = simT + 2 + rng() * 3;
 
+// ------------------------------------------------------------------ 10 s hold: massive diffuse lightning + glass fracture
+function diffuseStrike(x, y) {
+  const D = Math.hypot(cssW, cssH), S = Math.min(cssW, cssH);
+  stats.diffuse = (stats.diffuse || 0) + 1;
+  // sprawling multi-trunk forked bolts converging on the fingertip from all across the sky
+  const nT = 6 + Math.floor(rng() * 3);
+  for (let i = 0; i < nT; i++) {
+    const f = (i + 0.15 + rng() * 0.7) / nT;
+    const ox = -0.08 * cssW + f * 1.16 * cssW, oy = -0.06 * cssH + rng() * 0.12 * cssH;
+    const segs = makeBolt(rng, ox, oy, x + (rng() - 0.5) * 10, y + (rng() - 0.5) * 10, { width: 2.4 + rng() * 1.6, branchy: 2.4, maxDepth: 4 });
+    bolts.push({ segs, born: simT + rng() * 0.05, lead: 0.02 + rng() * 0.03, strokes: [0, 0.07 + rng() * 0.05, 0.19 + rng() * 0.08, 0.36 + rng() * 0.1],
+      power: 2.2, ox, oy, x, y, far: false, life: 1.9 + rng() * 0.5, tint: rng() < 0.5 ? [0.86, 0.66, 1.0] : [0.7, 0.76, 1.0], flick: rng() * 100, trunk: true });
+  }
+  // horizontal sheet / spider crawlers racing across the cloud deck
+  for (let i = 0; i < 4; i++) {
+    const a = rng() * Math.PI * 2, r0 = S * (0.05 + rng() * 0.1), r1 = D * (0.45 + rng() * 0.4);
+    const sx = x + Math.cos(a) * r0, sy = Math.max(-0.05 * cssH, Math.min(cssH * 0.45, y * 0.4 + (rng() - 0.5) * 0.2 * cssH));
+    const ex = sx + Math.cos(a) * r1, ey = sy + Math.sin(a) * r1 * 0.45;
+    const segs = makeBolt(rng, sx, sy, ex, ey, { width: 1.2 + rng() * 0.8, branchy: 3.0, maxDepth: 4, emerge: false });
+    bolts.push({ segs, born: simT + 0.02 + rng() * 0.08, lead: 0.05, strokes: [0, 0.12 + rng() * 0.1, 0.3 + rng() * 0.1], power: 2, ox: sx, oy: sy, x: ex, y: ey,
+      far: false, life: 1.5, tint: [0.8, 0.7, 1.0], flick: rng() * 100 });
+  }
+  while (bolts.length > 16) bolts.shift();
+  // broad ionised sheet blooms lighting the cloud from within
+  for (let i = 0; i < 5; i++) sheets.push({ born: simT + i * 0.06, q: (rng() - 0.5) * L.A * 1.2, v: L.hz + 0.05 + rng() * 0.45, r: 0.55 + rng() * 0.4,
+    pulses: [0, 0.09 + rng() * 0.08, 0.24 + rng() * 0.1], I: 1.4 });
+  diffuse = { born: simT, x, y, strokes: [0, 0.08, 0.2, 0.37, 0.58], flick: rng() * 10 };
+  shake = 2.4;
+  // glass fracture centred on the fingertip
+  glass.add(rng, x, y, clock());
+  stats.fractures = (stats.fractures || 0) + 1;
+  const [u] = cssToUv(x, y);
+  audio.diffuseThunder(u * 2 - 1);
+  if (navigator.vibrate) { try { navigator.vibrate([60, 30, 120, 40, 180, 50, 90]); } catch (e) {} }
+}
+function diffuseLevel(t) {
+  if (!diffuse) return 0;
+  const age = t - diffuse.born;
+  let I = 0;
+  for (const st of diffuse.strokes) { const d = age - st; if (d >= 0) I = Math.max(I, Math.exp(-d / 0.11)); }
+  I = Math.max(I, 0.22 * Math.exp(-age / 0.7));
+  I *= 0.86 + 0.14 * Math.sin(age * 170 + diffuse.flick) * Math.sin(age * 61);
+  const tail = 1 - Math.min(1, Math.max(0, (age - 1.1) / 1.1));
+  return I * tail * tail;
+}
+
 // ------------------------------------------------------------------ input
 const hint = document.getElementById('hint');
 let hintGone = false;
@@ -199,14 +254,15 @@ canvas.addEventListener('pointerdown', (e) => {
   e.preventDefault();
   audio.unlock(); dismissHint();
   try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
-  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, t0: simT, charge: 0, lastSpark: 0 });
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, t0: clock(), charge: 0, lastSpark: 0, lastTendril: 0, shattered: false, tension: 0 });
   strike(e.clientX, e.clientY);
 }, { passive: false });
 canvas.addEventListener('pointermove', (e) => { const p = pointers.get(e.pointerId); if (p) { p.x = e.clientX; p.y = e.clientY; } });
 function release(e) {
   const p = pointers.get(e.pointerId); if (!p) return;
   pointers.delete(e.pointerId);
-  if (p.charge > 0.2) strike(p.x, p.y, { power: 1 + p.charge, branchy: 1 + p.charge * 0.5 });
+  // a hold that already shattered the glass at 10 s must not fire a duplicate megabolt when the finger lifts
+  if (!p.shattered && p.charge > 0.2) strike(p.x, p.y, { power: 1 + p.charge, branchy: 1 + p.charge * 0.5 });
   if (![...pointers.values()].some((o) => o.charge > 0)) audio.stopCharge();
 }
 canvas.addEventListener('pointerup', release);
@@ -228,18 +284,25 @@ muteBtn.addEventListener('click', (e) => {
 try { if (localStorage.getItem('storm-muted') === '1') { audio.muted = true; muteBtn.classList.add('off'); } } catch (_) {}
 
 addEventListener('load', () => setTimeout(() => audio.preload(), 400));   // fetch (and let the service worker cache) the thunder recordings
-document.addEventListener('visibilitychange', () => { if (document.hidden) audio.suspend(); else { audio.resume(); lastNow = performance.now(); } });
+document.addEventListener('visibilitychange', () => { if (document.hidden) audio.suspend(); else { audio.resume(); lastNow = performance.now(); wallLast = performance.now(); } });
 
 // ------------------------------------------------------------------ per-frame
 const lightU = new Float32Array(32), lightC = new Float32Array(32), ripU = new Float32Array(16);
 function update(dt) {
   simT += dt;
+  const nowMs = performance.now(); wallT += Math.max(0, (nowMs - wallLast) / 1000); wallLast = nowMs;   // real elapsed seconds
   // ambient sheet lightning
   if (simT > nextAmbient) { scheduleAmbient(simT); nextAmbient = simT + 3.5 + rng() * 7; }
   // long-press charge
-  let maxCharge = 0, chargePan = 0;
+  let maxCharge = 0, chargePan = 0, maxTension = 0;
   for (const p of pointers.values()) {
-    const held = simT - p.t0;
+    const held = clock() - p.t0;
+    if (p.shattered) continue;
+    if (held >= HOLD_SHATTER) {           // fire automatically the moment the hold crosses 10.0 s
+      p.shattered = true; p.tension = 0;
+      diffuseStrike(p.x, p.y);
+      continue;
+    }
     if (held > 0.38) {
       p.charge = Math.min(1, (held - 0.38) / 1.8);
       if (p.charge > maxCharge) { maxCharge = p.charge; chargePan = p.x / cssW * 2 - 1; }
@@ -249,12 +312,33 @@ function update(dt) {
         sparks.push({ born: simT, life: 0.07 + rng() * 0.06, segs: makeBolt(rng, p.x, p.y, p.x + Math.cos(a) * r, p.y + Math.sin(a) * r, { width: 1.0, branchy: 2.5, maxDepth: 1, emerge: false }) });
       }
     }
+    // escalating tension from ~2.5 s toward 10 s: crawling electric tendrils reaching farther and farther out
+    if (held > 2.5) {
+      p.tension = Math.min(1, (held - 2.5) / (HOLD_SHATTER - 2.5));
+      const tn = p.tension;
+      if (tn > maxTension) maxTension = tn;
+      const S = Math.min(cssW, cssH);
+      if (simT - p.lastTendril > 0.11 - tn * 0.075) {
+        p.lastTendril = simT;
+        const k = 1 + Math.floor(tn * 2.5 * rng() + 0.3);
+        for (let i = 0; i < k; i++) {
+          const a = rng() * Math.PI * 2, r = (30 + rng() * 40) + tn * S * (0.25 + rng() * 0.55);
+          sparks.push({ born: simT, life: 0.1 + tn * 0.16 + rng() * 0.06, tendril: true, w: 0.7 + tn * 0.8,
+            segs: makeBolt(rng, p.x, p.y, p.x + Math.cos(a) * r, p.y + Math.sin(a) * r, { width: 0.8 + tn * 0.7, branchy: 2.2 + tn * 1.5, maxDepth: tn > 0.5 ? 2 : 1, emerge: false }) });
+        }
+      }
+      // gentle micro-tremor in the last ~1.4 s before the discharge
+      if (held > 8.6) shake = Math.max(shake, 0.06 + 0.3 * Math.pow((held - 8.6) / 1.4, 1.5) * (0.6 + 0.4 * Math.sin(simT * 70)));
+    } else p.tension = 0;
   }
-  if (maxCharge > 0) audio.charge(maxCharge, chargePan);
+  if (maxCharge > 0 || maxTension > 0) audio.charge(maxCharge, chargePan, maxTension);
+  else if (audio.chargeNodes && ![...pointers.values()].some((o) => o.charge > 0 && !o.shattered)) audio.stopCharge();
   for (let i = sparks.length - 1; i >= 0; i--) if (simT - sparks[i].born > sparks[i].life) sparks.splice(i, 1);
   for (let i = bolts.length - 1; i >= 0; i--) if (simT - bolts[i].born > bolts[i].life + bolts[i].lead) bolts.splice(i, 1);
   for (let i = ripples.length - 1; i >= 0; i--) if (simT - ripples[i].born > 3) ripples.splice(i, 1);
   for (let i = ambients.length - 1; i >= 0; i--) if (simT - ambients[i].born > 1.2) ambients.splice(i, 1);
+  for (let i = sheets.length - 1; i >= 0; i--) if (simT - sheets[i].born > 1.4) sheets.splice(i, 1);
+  if (diffuse && simT - diffuse.born > 2.4) diffuse = null;
   shake *= Math.exp(-dt * 6);
   audio.tick();
 
@@ -282,12 +366,33 @@ function update(dt) {
     flash += I * 0.12;
     lights.push([a.q, a.v, I, a.r, [0.75, 0.78, 1.0]]);
   }
-  for (const p of pointers.values()) if (p.charge > 0) {
+  for (const p of pointers.values()) if (p.charge > 0 && !p.shattered) {
     const [u, v] = cssToUv(p.x, p.y); const q = uvToQ(u, v);
+    const tn = p.tension || 0;
     const fl = 0.7 + 0.3 * Math.sin(simT * 53) * Math.sin(simT * 17);
+    if (tn > 0) {   // pulsing plasma glow around the fingertip and gathering light in the clouds above
+      const pulse = 0.55 + 0.45 * Math.sin(simT * (9 + tn * 22)) ** 2;
+      lights.push([q[0], v, tn * (0.5 + 0.9 * pulse), 0.05 + tn * 0.13, [0.78, 0.66, 1.0]]);
+      lights.push([q[0], Math.max(v, L.hz + 0.12), tn * 0.7 * pulse, 0.3 + tn * 0.3, [0.72, 0.66, 1.0]]);
+      flash += tn * 0.035 * pulse;
+    }
     lights.push([q[0], 1.0, p.charge * 0.9 * fl, 0.32, [0.8, 0.7, 1.0]]);
     lights.push([q[0], v, p.charge * 0.7 * fl, 0.07, [0.8, 0.7, 1.0]]);
     flash += p.charge * 0.05 * fl;
+  }
+  for (const a of sheets) {
+    const age = simT - a.born; if (age < 0) continue; let I = 0;
+    for (const p of a.pulses) { const d = age - p; if (d >= 0) I = Math.max(I, Math.exp(-d / 0.09)); }
+    I *= a.I;
+    flash += I * 0.25;
+    lights.push([a.q, a.v, I * 1.6, a.r, [0.82, 0.76, 1.0]]);
+  }
+  const dI = diffuseLevel(simT);
+  if (diffuse && dI > 0) {
+    const [u, v] = cssToUv(diffuse.x, diffuse.y); const q = uvToQ(u, v);
+    lights.push([q[0], v, dI * 3.0, 0.5, [0.9, 0.84, 1.0]]);
+    lights.push([0, L.hz + 0.25, dI * 2.2, 0.9, [0.85, 0.8, 1.0]]);
+    flash += dI * 1.6;
   }
   flash = 1.5 * (1 - Math.exp(-flash / 1.5));            // soft-saturate stacked strikes
   // slow 'eye adaptation': the first flash is blinding, sustained barrages get tamed
@@ -339,11 +444,16 @@ function buildInstances() {
   }
   for (const sp of sparks) {
     const k = 1 - (simT - sp.born) / sp.life;
-    for (const s of sp.segs) push(s[0], s[1], s[2], s[3], s[4], s[5] * k * 1.3, 1);
+    for (const s of sp.segs) push(s[0], s[1], s[2], s[3], s[4] * (sp.tendril ? 1.25 : 1), s[5] * k * (sp.tendril ? 2.4 : 1.3), 1);
   }
-  for (const p of pointers.values()) if (p.charge > 0) {
-    const fl = 0.75 + 0.25 * Math.sin(simT * 41);
-    push(p.x, p.y, p.x, p.y, 3 + p.charge * 7, (0.4 + p.charge * 0.8) * fl, 1);
+  for (const p of pointers.values()) if (p.charge > 0 && !p.shattered) {
+    const fl = 0.75 + 0.25 * Math.sin(simT * 41), tn = p.tension || 0;
+    const pulse = tn > 0 ? 0.6 + 0.4 * Math.sin(simT * (9 + tn * 22)) ** 2 : 1;
+    push(p.x, p.y, p.x, p.y, 3 + p.charge * 7 + tn * 9 * pulse, (0.4 + p.charge * 0.8) * fl * (1 + tn * 0.9 * pulse), 1);
+  }
+  if (diffuse) {   // blinding attachment bloom at the fingertip
+    const dI = diffuseLevel(simT);
+    if (dI > 0.01) push(diffuse.x, diffuse.y, diffuse.x, diffuse.y, 26, dI * 2.2, 1);
   }
   stats.segs = n;
   return n;
@@ -398,11 +508,16 @@ function render() {
   const sh = shake * 0.006;
   gl.uniform2f(c.uShake, (rng() - 0.5) * sh, (rng() - 0.5) * sh);
   gl.uniform1f(c.uT, simT); gl.uniform1f(c.uHz, L.hz); gl.uniform1f(c.uFlash, flash); gl.uniform1f(c.uExpo, expo); gl.uniform1f(c.uEnc, RT.scene.hdr ? 0 : 1);
+  const dI = diffuseLevel(simT);
+  gl.uniform1f(c.uDiffuse, Math.min(0.82, dI * 0.84));
+  if (diffuse) gl.uniform2f(c.uDiffC, diffuse.x / cssW, 1 - diffuse.y / cssH); else gl.uniform2f(c.uDiffC, 0.5, 0.5);
   drawTri();
+  // cracked glass sits on top of everything, fixed to the screen (it does not shake with the scene)
+  glass.draw(clock(), Math.max(flash, dI));
 }
 
 // ------------------------------------------------------------------ loop + adaptive resolution
-let manual = qs.has('manual'), lastNow = performance.now(), qTimer = 0, goodTime = 0;
+let qTimer = 0, goodTime = 0;
 function adapt(ms, dt) {
   stats.ema = stats.ema * 0.92 + ms * 0.08;
   qTimer += dt; if (qTimer < 1.0) return; qTimer = 0;
@@ -428,13 +543,15 @@ setTimeout(() => document.getElementById('hint').classList.add('show'), 400);
 // ------------------------------------------------------------------ debug / test hooks
 window.storm = {
   strike: (x, y, o) => { const b = strike(x, y, o); return { segs: b.segs.length, ox: b.ox, oy: b.oy, x: b.x, y: b.y, end: b.segs.filter(s => s[7]).slice(-1)[0] }; },
-  manual: (m) => { manual = m; },
+  manual: (m) => { if (m && !manual) simT = wallT; manual = m; },   // keep the clock continuous when switching to manual
   tick: (dt = 1 / 60, steps = 1) => { for (let i = 0; i < steps; i++) update(dt); render(); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4)); return stats.segs; },
   setTime: (t) => { simT = t; },
-  hold: (id, x, y, secs) => { pointers.set(id, { x, y, t0: simT - secs, charge: 0, lastSpark: 0 }); },
+  hold: (id, x, y, secs) => { pointers.set(id, { x, y, t0: clock() - secs, charge: 0, lastSpark: 0, lastTendril: 0, shattered: false, tension: 0 }); },
   release: (id) => release({ pointerId: id }),
   get audioState() { return audio.ctx ? audio.ctx.state : 'none'; },
   get audio() { return audio; },
+  get simT() { return simT; }, get glass() { return glass.state(clock()); }, get clock() { return clock(); }, get diffuse() { return diffuse ? { ...diffuse, I: diffuseLevel(simT) } : null; },
+  get pointers() { return [...pointers.entries()].map(([id, p]) => ({ id, x: p.x, y: p.y, held: clock() - p.t0, charge: p.charge, tension: p.tension || 0, shattered: !!p.shattered })); },
   stats, Q, L, get flash() { return flash; }, get floatRT() { return floatRT; }, get bolts() { return bolts.length; },
   quality: (s) => { Q.sceneScale = s; buildTargets(); },
 };
